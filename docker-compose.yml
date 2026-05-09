@@ -1,0 +1,32 @@
+services:
+  postgres:
+    build: ./docker/postgres
+    container_name: postgres
+    restart: always
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DATABASE}
+    ports:
+      - "${DB_PORT}:5432"
+    volumes:
+      - ./docker/postgres/.volume:/var/lib/postgresql
+    networks:
+      - db_network
+
+  pgweb:
+    build: ./docker/pgweb
+    container_name: pgweb
+    restart: always
+    environment:
+      - PGWEB_DATABASE_URL=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:${POSTGRES_PORT}/${POSTGRES_DATABASE}?sslmode=disable
+    ports:
+      - "${POSTGRES_PORT}:8081"
+    depends_on:
+      - postgres
+    networks:
+      - db_network
+
+networks:
+  db_network:
+    driver: bridge
