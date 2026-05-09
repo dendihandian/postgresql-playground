@@ -12,7 +12,7 @@ services:
     volumes:
       - ./docker/postgres/.volume:/var/lib/postgresql
     networks:
-      - db_network
+      - postgresql_playground_network
 
   pgweb:
     build: ./docker/pgweb
@@ -25,8 +25,8 @@ services:
     depends_on:
       - postgres
     networks:
-      - db_network
+      - postgresql_playground_network
 
 networks:
-  db_network:
+  postgresql_playground_network:
     driver: bridge
