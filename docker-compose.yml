@@ -61,6 +61,25 @@ services:
     networks:
       - ppl_network
 
+  data_generator:
+    build: ./services/data_generator
+    container_name: ppl_data_generator
+    restart: always
+    environment:
+      - PGHOST=postgres
+      - PGPORT=5432
+      - PGDATABASE=${POSTGRES_DATABASE}
+      - PGUSER=${POSTGRES_USER}
+      - PGPASSWORD=${POSTGRES_PASSWORD}
+      - ROWS_PER_SECOND=${DATA_GENERATOR_ROWS_PER_SECOND}
+      - MAX_ROWS=${DATA_GENERATOR_MAX_ROWS}
+    ports:
+      - "${DATA_GENERATOR_PORT}:8000"
+    depends_on:
+      - postgres
+    networks:
+      - ppl_network
+
 networks:
   ppl_network:
     driver: bridge

@@ -1,6 +1,6 @@
 # PostgreSQL Playground
 
-A local PostgreSQL 18 server with [pgweb](https://github.com/sosedoff/pgweb), a browser-based database client, and [PostgREST](https://github.com/PostgREST/postgrest), which serves the database as a REST API. A small React app, Playground UI, lets you try the API from the browser. Everything runs with Docker Compose.
+A local PostgreSQL 18 server with [pgweb](https://github.com/sosedoff/pgweb), a browser-based database client, and [PostgREST](https://github.com/PostgREST/postgrest), which serves the database as a REST API. A small React app, Playground UI, lets you try the API from the browser, and a data generator keeps adding dummy web traffic to query. Everything runs with Docker Compose.
 
 ## Services
 
@@ -10,6 +10,7 @@ A local PostgreSQL 18 server with [pgweb](https://github.com/sosedoff/pgweb), a 
 | `pgweb`    | `sosedoff/pgweb:0.17.0`  | `ppl_pgweb`    | `http://localhost:<PGWEB_PORT>` |
 | `postgrest` | `postgrest/postgrest:v18.0` | `ppl_postgrest` | `http://localhost:<POSTGREST_PORT>` |
 | `playground_ui` | Built from `services/playground_ui` | `ppl_playground_ui` | `http://localhost:<PLAYGROUND_UI_PORT>` |
+| `data_generator` | Built from `services/data_generator` | `ppl_data_generator` | `http://localhost:<DATA_GENERATOR_PORT>` |
 
 ## Requirements
 
@@ -35,7 +36,7 @@ A local PostgreSQL 18 server with [pgweb](https://github.com/sosedoff/pgweb), a 
    docker compose up -d --build
    ```
 
-4. Check that all four containers are running:
+4. Check that all five containers are running:
 
    ```sh
    docker compose ps
@@ -54,6 +55,9 @@ A local PostgreSQL 18 server with [pgweb](https://github.com/sosedoff/pgweb), a 
 | `POSTGREST_PORT` | Port for the REST API on your machine | `3000` |
 | `POSTGREST_DB_PASSWORD` | Password for `authenticator`, the role PostgREST logs in as. Required: Compose will not start without it | |
 | `PLAYGROUND_UI_PORT` | Port for Playground UI on your machine | `8080` |
+| `DATA_GENERATOR_PORT` | Port for the data generator on your machine | `8000` |
+| `DATA_GENERATOR_ROWS_PER_SECOND` | Average number of rows to add per second. Must be greater than 0 | `1` |
+| `DATA_GENERATOR_MAX_ROWS` | Rows to keep in `api.user_traffic`; older rows are deleted. `0` keeps everything | `100000` |
 
 `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DATABASE` apply only when the data directory is first created. To change them through `.env` later, [reset the database](#reset-the-database).
 
@@ -158,6 +162,81 @@ If PostgREST is not on port 3000, set its address: `POSTGREST_URL=http://localho
 
 To add a page to the menu, add an entry to `MENU` in `src/App.jsx`.
 
+## Data generator
+
+A Python server that simulates visitors browsing an online shop. It starts with the other services, creates the table `api.user_traffic` through a [migration](#database-migrations), and adds one row per page view.
+
+| Column | Description |
+| --- | --- |
+| `id`, `accessed_at` | Row id and time of the page view |
+| `session_id` | Visit the page view belongs to. A visit has 1 to 15 page views |
+| `user_id`, `full_name`, `email` | Logged-in user, or null for an anonymous visitor. Each of the 1,000 users keeps the same details and home city |
+| `ip_address` | From `198.18.0.0/15`, a range reserved for testing |
+| `country`, `city`, `latitude`, `longitude` | Visitor's location |
+| `page_url`, `referrer` | Page viewed, and where the visitor came from |
+| `status_code`, `response_time_ms` | Result and speed of the request |
+| `device_type`, `os`, `browser`, `language` | Visitor's device and settings |
+
+User details and cities come from [Faker](https://github.com/joke2k/faker). Email addresses use reserved example domains.
+
+For example, to find the most viewed pages in the last hour:
+
+```sql
+SELECT page_url, count(*) AS views, count(DISTINCT session_id) AS sessions
+FROM api.user_traffic
+WHERE accessed_at > now() - interval '1 hour'
+GROUP BY page_url
+ORDER BY views DESC
+LIMIT 10;
+```
+
+Check, pause or resume it over HTTP. Interactive API docs are at `http://localhost:<DATA_GENERATOR_PORT>/docs`.
+
+```sh
+curl http://localhost:8000/                # Status, including the last error
+curl -X POST http://localhost:8000/stop    # Pause
+curl -X POST http://localhost:8000/start   # Resume
+```
+
+A paused generator starts again when its container restarts. To turn it off completely, run `docker compose stop data_generator`.
+
+To change the rate or row limit, edit `.env` and run `docker compose up -d data_generator`. Rows are trimmed in batches, so the table can briefly go slightly over the limit.
+
+### Database migrations
+
+The table is managed with [Alembic](https://alembic.sqlalchemy.org/). Migrations live in `services/data_generator/migrations/versions`, and any that are pending run automatically when the service starts.
+
+To change the table:
+
+1. Create a migration file:
+
+   ```sh
+   docker compose run --rm --no-deps --user "$(id -u):$(id -g)" \
+     -v ./services/data_generator:/app data_generator \
+     alembic revision --rev-id 0002 -m "add column"
+   ```
+
+2. Fill in `upgrade()` and `downgrade()` in the new file. If you add a column that the generator should fill, also update `INSERT` in `generator.py` and the simulator in `traffic.py`.
+3. Rebuild and restart, which applies it:
+
+   ```sh
+   docker compose up -d --build data_generator
+   ```
+
+Other useful commands:
+
+```sh
+docker compose exec data_generator alembic current   # Migration the database is on
+docker compose exec data_generator alembic history   # All migrations
+```
+
+To undo the latest migration, stop the service first, because it applies pending migrations when it starts. Undoing `0001` deletes the table and its data.
+
+```sh
+docker compose stop data_generator
+docker compose run --rm data_generator alembic downgrade -1
+```
+
 ## Common commands
 
 ```sh
@@ -188,6 +267,14 @@ docker compose up -d
 ├── .env.example
 ├── docker-compose.yml
 └── services
+    ├── data_generator
+    │   ├── Dockerfile
+    │   ├── alembic.ini
+    │   ├── generator.py
+    │   ├── main.py
+    │   ├── migrations
+    │   ├── requirements.txt
+    │   └── traffic.py
     ├── pgweb
     │   └── Dockerfile
     ├── playground_ui
