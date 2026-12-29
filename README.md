@@ -252,15 +252,24 @@ LIMIT 10;
 
 ### Controlling the generator
 
-Check, pause or resume it over HTTP. Interactive API docs are at `http://localhost:<DATA_GENERATOR_PORT>/docs`.
+You can pause and resume each table separately, from the command line or over HTTP. A running generator picks up the change within about a second.
 
 ```sh
-curl http://localhost:8000/                # Status, including the last error
-curl -X POST http://localhost:8000/stop    # Pause
-curl -X POST http://localhost:8000/start   # Resume
+docker compose run --rm data_generator python cli.py tables                # List the tables and their state
+docker compose run --rm data_generator python cli.py pause product         # Pause one table
+docker compose run --rm data_generator python cli.py resume product        # Resume it
+docker compose run --rm data_generator python cli.py pause                 # Pause all tables
 ```
 
-A paused generator starts again when its container restarts. To turn it off completely, run `docker compose stop data_generator`.
+The same over HTTP, with interactive API docs at `http://localhost:<DATA_GENERATOR_PORT>/docs`:
+
+```sh
+curl http://localhost:8000/                                # Status, including the last error
+curl -X POST "http://localhost:8000/pause?table=product"   # Pause one table
+curl -X POST http://localhost:8000/resume                  # Resume all tables
+```
+
+The setting is stored in the database, in `data_generator.table_config`, so a paused table stays paused after a restart. The REST API does not expose that schema. To turn the generator off completely, run `docker compose stop data_generator`.
 
 To change the rates or row limits, edit `.env` and run `docker compose up -d data_generator`. Traffic rows are trimmed in batches, so that table can briefly go slightly over the limit.
 
@@ -276,7 +285,9 @@ Each table has its own file in `services/data_generator/src/tables`. Paths below
 | `tables/__init__.py` | List of tables, with their rates and limits from the environment |
 | `generator.py` | Background thread that runs migrations and decides which table gets the next row |
 | `main.py` | HTTP server |
-| `cli.py` | [Migration commands](#migration-commands) |
+| `cli.py` | Commands to [pause and resume tables](#controlling-the-generator) and [manage migrations](#migration-commands) |
+| `table_config.py` | Reads and changes which tables are paused |
+| `version_table.py` | Keeps Alembic's version table in the `data_generator` schema |
 
 The `src` folder is mounted into the container, so code changes only need a restart:
 
@@ -295,11 +306,11 @@ To add a table:
 
 1. Create its [migration](#database-migrations).
 2. Add a file in `tables` with a subclass of `Table` that sets `name` and returns a row from `new_row()`.
-3. Add it to `create_tables()` in `tables/__init__.py`. To make its rate or limit configurable, also add the variables to `docker-compose.yml` and `.env`.
+3. Add it to `TABLE_NAMES` and `create_tables()` in `tables/__init__.py`. To make its rate or limit configurable, also add the variables to `docker-compose.yml` and `.env`.
 
 ### Database migrations
 
-The tables are managed with [Alembic](https://alembic.sqlalchemy.org/). Migrations live in `services/data_generator/src/migrations/versions`, and any that are pending run automatically when the service starts.
+The tables are managed with [Alembic](https://alembic.sqlalchemy.org/). Migrations live in `services/data_generator/src/migrations/versions`, and any that are pending run automatically when the service starts. Alembic records the current migration in `data_generator.alembic_version`.
 
 To change a table:
 
@@ -307,7 +318,7 @@ To change a table:
 
    ```sh
    docker compose run --rm --no-deps --user "$(id -u):$(id -g)" \
-     data_generator alembic revision --rev-id 0003 -m "add column"
+     data_generator alembic revision --rev-id 0004 -m "add column"
    ```
 
 2. Fill in `upgrade()` and `downgrade()` in the new file. If you add a column that the generator should fill, also add it to `new_row()` in that table's file in `tables`.
@@ -319,7 +330,7 @@ To change a table:
 
 #### Migration commands
 
-`cli.py` is a small command line tool built with [Typer](https://github.com/fastapi/typer):
+`cli.py`, built with [Typer](https://github.com/fastapi/typer), also manages the migrations:
 
 | Command | What it does |
 | --- | --- |
@@ -332,7 +343,7 @@ docker compose run --rm data_generator python cli.py status
 docker compose run --rm data_generator python cli.py migrate
 ```
 
-Rolling back can delete data: undoing `0002` deletes `api.product`, and undoing `0001` deletes `api.user_traffic`. Stop the service first, because `rollback` refuses to run while the generator is connected:
+Rolling back can delete data: undoing `0003` deletes the pause settings, undoing `0002` deletes `api.product`, and undoing `0001` deletes `api.user_traffic`. Stop the service first, because `rollback` refuses to run while the generator is connected:
 
 ```sh
 docker compose stop data_generator
@@ -380,8 +391,10 @@ docker compose up -d
     │       ├── main.py
     │       ├── migrations
     │       ├── pyproject.toml
+    │       ├── table_config.py
     │       ├── tables
-    │       └── uv.lock
+    │       ├── uv.lock
+    │       └── version_table.py
     ├── pgweb
     │   └── Dockerfile
     ├── playground_ui

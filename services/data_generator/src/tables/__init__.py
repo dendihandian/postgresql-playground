@@ -5,6 +5,8 @@ import os
 from .product import Product
 from .user_traffic import UserTraffic
 
+TABLE_NAMES = [Product.name, UserTraffic.name]
+
 
 def setting(name, default):
     return float(os.environ.get(name) or default)

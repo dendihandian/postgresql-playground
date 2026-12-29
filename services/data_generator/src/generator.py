@@ -3,29 +3,37 @@
 import logging
 import random
 import threading
+import time
 from pathlib import Path
 
 import psycopg
 from alembic import command
 from alembic.config import Config
 
+from table_config import paused_tables, set_paused
+
 log = logging.getLogger("uvicorn.error")
 
 RETRY_SECONDS = 5
+# How often to check which tables are paused
+CONFIG_SECONDS = 1
 ALEMBIC_INI = Path(__file__).with_name("alembic.ini")
 # Lets cli.py see whether the generator is connected
 APPLICATION_NAME = "data_generator"
 
 
+def connect():
+    # Connection settings come from the PG* environment variables.
+    return psycopg.connect(autocommit=True, connect_timeout=5)
+
+
 class Generator:
     def __init__(self, tables):
         self.tables = tables
-        self.rates = [table.rows_per_minute / 60 for table in tables]
-        if sum(self.rates) <= 0:
+        if not any(table.rows_per_minute for table in tables):
             raise ValueError("At least one table needs a rate above 0")
+        self.paused = set()
         self.last_error = None
-        self._running = threading.Event()
-        self._running.set()
         self._shutdown = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -34,19 +42,19 @@ class Generator:
 
     def shutdown(self):
         self._shutdown.set()
-        self._running.set()  # Wake the thread if it is paused.
         self._thread.join(timeout=5)
 
-    def pause(self):
-        self._running.clear()
-
-    def resume(self):
-        self._running.set()
+    def set_paused(self, table_names, is_paused):
+        with connect() as connection:
+            set_paused(connection, table_names, is_paused)
+            self.paused = paused_tables(connection)
 
     def status(self):
         return {
-            "running": self._running.is_set(),
-            "tables": {f"{t.schema}.{t.name}": t.status() for t in self.tables},
+            "tables": {
+                table.name: {"paused": table.name in self.paused, **table.status()}
+                for table in self.tables
+            },
             "last_error": self.last_error,
         }
 
@@ -54,10 +62,10 @@ class Generator:
         while not self._shutdown.is_set():
             try:
                 command.upgrade(Config(ALEMBIC_INI), "head")
-                # Connection settings come from the PG* environment variables.
-                with psycopg.connect(
-                    autocommit=True, connect_timeout=5, application_name=APPLICATION_NAME
-                ) as connection:
+                with connect() as connection:
+                    connection.execute(
+                        "SELECT set_config('application_name', %s, false)", (APPLICATION_NAME,)
+                    )
                     log.info("Migrations are up to date. Generating data.")
                     self._generate(connection)
             except Exception as error:  # Keep the thread alive and report the problem.
@@ -68,12 +76,20 @@ class Generator:
     def _generate(self, connection):
         for table in self.tables:
             table.prepare(connection)
-        while True:
-            self._running.wait()
-            # Random gaps that average out to the combined rate of all tables.
-            if self._shutdown.wait(random.expovariate(sum(self.rates))):
-                return
-            if not self._running.is_set():
-                continue
-            random.choices(self.tables, weights=self.rates)[0].insert(connection)
-            self.last_error = None
+        self.last_error = None
+
+        next_check = 0
+        while not self._shutdown.is_set():
+            if time.monotonic() >= next_check:
+                self.paused = paused_tables(connection)
+                next_check = time.monotonic() + CONFIG_SECONDS
+
+            active = [t for t in self.tables if t.rows_per_minute and t.name not in self.paused]
+            rates = [table.rows_per_minute / 60 for table in active]
+            # Random gaps that average out to the combined rate of the active tables.
+            gap = random.expovariate(sum(rates)) if active else CONFIG_SECONDS
+            # Cutting a long gap short to check the settings, then drawing a new one,
+            # does not change the average rate.
+            self._shutdown.wait(min(gap, CONFIG_SECONDS))
+            if gap < CONFIG_SECONDS and not self._shutdown.is_set():
+                random.choices(active, weights=rates)[0].insert(connection)
