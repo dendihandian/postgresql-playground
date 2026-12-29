@@ -1,7 +1,7 @@
 name: ppl
 services:
   postgres:
-    build: ./docker/postgres
+    build: ./services/postgres
     container_name: ppl_postgres
     restart: always
     environment:
@@ -11,12 +11,12 @@ services:
     ports:
       - "${DB_PORT}:5432"
     volumes:
-      - ./docker/postgres/.volume:/var/lib/postgresql
+      - ./services/postgres/.volume:/var/lib/postgresql
     networks:
       - ppl_network
 
   pgweb:
-    build: ./docker/pgweb
+    build: ./services/pgweb
     container_name: ppl_pgweb
     # restart: always
     # environment:
