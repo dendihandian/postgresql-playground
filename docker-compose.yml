@@ -51,7 +51,9 @@ services:
       - ppl_network
 
   playground_ui:
-    build: ./services/playground_ui
+    build:
+      context: ./services/playground_ui/src
+      dockerfile: ../Dockerfile
     container_name: ppl_playground_ui
     restart: always
     ports:

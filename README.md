@@ -153,14 +153,14 @@ docker compose up -d --build playground_ui
 Or run the development server, which reloads as you edit. It needs Node.js 22.12 or later, and PostgREST running:
 
 ```sh
-cd services/playground_ui
+cd services/playground_ui/src
 npm install
 npm run dev
 ```
 
 If PostgREST is not on port 3000, set its address: `POSTGREST_URL=http://localhost:<POSTGREST_PORT> npm run dev`.
 
-To add a page to the menu, add an entry to `MENU` in `src/App.jsx`.
+To add a page to the menu, add an entry to `MENU` in `services/playground_ui/src/app/App.jsx`.
 
 ## Data generator
 
@@ -279,8 +279,12 @@ docker compose up -d
     │   └── Dockerfile
     ├── playground_ui
     │   ├── Dockerfile
-    │   ├── nginx.conf
     │   └── src
+    │       ├── app
+    │       ├── index.html
+    │       ├── nginx.conf
+    │       ├── package.json
+    │       └── vite.config.js
     ├── postgres
     │   └── Dockerfile
     └── postgrest
