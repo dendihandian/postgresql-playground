@@ -1,7 +1,8 @@
+name: ppl
 services:
   postgres:
     build: ./docker/postgres
-    container_name: postgres
+    container_name: ppl_postgres
     restart: always
     environment:
       - POSTGRES_USER=${POSTGRES_USER}
@@ -12,21 +13,21 @@ services:
     volumes:
       - ./docker/postgres/.volume:/var/lib/postgresql
     networks:
-      - postgresql_playground_network
+      - ppl_network
 
   pgweb:
     build: ./docker/pgweb
-    container_name: pgweb
-    restart: always
-    environment:
-      - PGWEB_DATABASE_URL=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:${POSTGRES_PORT}/${POSTGRES_DATABASE}?sslmode=disable
+    container_name: ppl_pgweb
+    # restart: always
+    # environment:
+    #   - PGWEB_DATABASE_URL=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:${POSTGRES_PORT}/${POSTGRES_DATABASE}?sslmode=disable
     ports:
-      - "${POSTGRES_PORT}:8081"
-    depends_on:
-      - postgres
+      - "${PGWEB_PORT}:8081"
+    # depends_on:
+    #   - postgres
     networks:
-      - postgresql_playground_network
+      - ppl_network
 
 networks:
-  postgresql_playground_network:
+  ppl_network:
     driver: bridge
