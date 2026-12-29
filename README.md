@@ -15,6 +15,32 @@ A local PostgreSQL 18 server with [pgweb](https://github.com/sosedoff/pgweb), a 
 ## Requirements
 
 - Docker with Docker Compose v2 (`docker compose`)
+- Internet access from inside containers for the first build, which downloads packages
+
+### Minimum resources
+
+| Resource | Minimum | Recommended |
+| --- | --- | --- |
+| CPU | 2 cores | 2 cores |
+| Memory available to Docker | 1 GB | 2 GB |
+| Free disk space | 2 GB | 5 GB |
+
+On macOS and Windows, these limits apply to the virtual machine Docker runs in, which you can change in your Docker app's settings. The disk space covers images, build files and data at the default row limits.
+
+### Usage per service
+
+| Service | Memory | CPU | Image on disk |
+| --- | --- | --- | --- |
+| `postgres` | 50 MB | under 1% | 280 MB |
+| `data_generator` | 80 MB | under 1% | 250 MB |
+| `postgrest` | 50 MB | under 1% | 25 MB |
+| `pgweb` | 25 MB | under 1% | 180 MB |
+| `playground_ui` | 5 MB | under 1% | 65 MB |
+| **Total** | **about 210 MB** | **under 5%** | **about 800 MB** |
+
+These are approximate figures, measured on an Apple silicon Mac with 2 cores and 1 GB of memory for Docker, at the default data rates and with nobody using the services. CPU is a share of one core. Expect more memory and CPU with heavy queries or higher data rates.
+
+The generated data stays small: about 300 bytes per page view and 400 bytes per product, including indexes. At the default limits that is roughly 35 MB, on top of about 40 MB for an empty database.
 
 ## Setup
 
