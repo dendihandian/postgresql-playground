@@ -1,4 +1,4 @@
-"""Simulates visitors who browse a small online shop, one page view at a time."""
+"""api.user_traffic: visitors browsing the online shop, one page view per row."""
 
 import ipaddress
 import random
@@ -6,6 +6,9 @@ import uuid
 from functools import cache
 
 from faker import Faker
+
+from .base import Table
+from .product import CATALOG
 
 SITE = "https://shop.example.com"
 MAX_ACTIVE_SESSIONS = 50
@@ -42,7 +45,7 @@ EXTERNAL_REFERRERS = [
     "https://www.instagram.com/",
 ]
 
-CATEGORIES = ["electronics", "fashion", "books", "home", "sports"]
+CATEGORIES = list(CATALOG)
 
 # Where a visitor may go next from each kind of page
 NEXT_PAGES = {
@@ -102,7 +105,7 @@ def user(user_id):
     }
 
 
-def page_path(kind):
+def page_path(kind, product_ids):
     match kind:
         case "home":
             return "/"
@@ -111,7 +114,7 @@ def page_path(kind):
         case "search":
             return f"/search?q={random.choice(CATEGORIES)}"
         case "product":
-            return f"/product/{random.randint(1, 200)}"
+            return f"/product/{random.choice(product_ids)}"
         case "blog":
             return f"/blog/{random.randint(1, 30)}"
         case _:
@@ -136,8 +139,8 @@ class Session:
         self.referrer = random.choice(EXTERNAL_REFERRERS)
         self.views_left = random.randint(1, 15)
 
-    def view_page(self):
-        page_url = SITE + page_path(self.kind)
+    def view_page(self, product_ids):
+        page_url = SITE + page_path(self.kind, product_ids)
         view = {
             **self.visitor,
             "page_url": page_url,
@@ -151,18 +154,23 @@ class Session:
         return view
 
 
-class TrafficSimulator:
-    def __init__(self):
+class UserTraffic(Table):
+    name = "user_traffic"
+    trim_every = 500
+
+    def __init__(self, rows_per_minute, max_rows, product):
+        super().__init__(rows_per_minute, max_rows)
+        self.product = product
         self.sessions = []
 
-    def next_page_view(self):
+    def new_row(self):
         start_new = len(self.sessions) < MAX_ACTIVE_SESSIONS and random.random() < 0.15
         if start_new or not self.sessions:
             self.sessions.append(Session())
             session = self.sessions[-1]
         else:
             session = random.choice(self.sessions)
-        view = session.view_page()
+        view = session.view_page(self.product.browsable_ids)
         if session.views_left == 0:
             self.sessions.remove(session)
         return view

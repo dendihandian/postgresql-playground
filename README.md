@@ -56,8 +56,10 @@ A local PostgreSQL 18 server with [pgweb](https://github.com/sosedoff/pgweb), a 
 | `POSTGREST_DB_PASSWORD` | Password for `authenticator`, the role PostgREST logs in as. Required: Compose will not start without it | |
 | `PLAYGROUND_UI_PORT` | Port for Playground UI on your machine | `8080` |
 | `DATA_GENERATOR_PORT` | Port for the data generator on your machine | `8000` |
-| `DATA_GENERATOR_ROWS_PER_SECOND` | Average number of rows to add per second. Must be greater than 0 | `1` |
+| `DATA_GENERATOR_ROWS_PER_SECOND` | Average number of page views to add per second. `0` adds none, but at least one table needs a rate above 0 | `1` |
 | `DATA_GENERATOR_MAX_ROWS` | Rows to keep in `api.user_traffic`; older rows are deleted. `0` keeps everything | `100000` |
+| `DATA_GENERATOR_PRODUCTS_PER_MINUTE` | Average number of products to add per minute. `0` adds none after the first | `6` |
+| `DATA_GENERATOR_MAX_PRODUCTS` | Rows to keep in `api.product`; older rows are deleted. `0` keeps everything | `10000` |
 
 `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DATABASE` apply only when the data directory is first created. To change them through `.env` later, [reset the database](#reset-the-database).
 
@@ -164,7 +166,12 @@ To add a page to the menu, add an entry to `MENU` in `services/playground_ui/src
 
 ## Data generator
 
-A Python server that simulates visitors browsing an online shop. It starts with the other services, creates the table `api.user_traffic` through a [migration](#database-migrations), and adds one row per page view.
+A Python server that simulates visitors browsing an online shop. It starts with the other services, creates its tables through [migrations](#database-migrations), and keeps filling them:
+
+- `api.user_traffic`: one row per page view, about one per second by default
+- `api.product`: the shop's products, about one every 10 seconds by default
+
+### `api.user_traffic`
 
 | Column | Description |
 | --- | --- |
@@ -177,9 +184,25 @@ A Python server that simulates visitors browsing an online shop. It starts with 
 | `status_code`, `response_time_ms` | Result and speed of the request |
 | `device_type`, `os`, `browser`, `language` | Visitor's device and settings |
 
-User details and cities come from [Faker](https://github.com/joke2k/faker). Email addresses use reserved example domains.
+### `api.product`
 
-For example, to find the most viewed pages in the last hour:
+| Column | Description |
+| --- | --- |
+| `id`, `sku`, `barcode` | Identifiers. Barcodes start with 2, which is reserved for internal use |
+| `name`, `description`, `category`, `brand`, `color` | What the product is. `color` is null for books |
+| `price`, `cost`, `currency` | Selling price and purchase cost, in USD |
+| `stock_quantity`, `weight_grams` | Units in stock (some products are sold out) and shipping weight |
+| `rating`, `review_count` | Average rating from 1 to 5, null without reviews |
+| `is_active` | Whether the product is on sale |
+| `created_at`, `updated_at` | When the row was added. The generator does not change products afterwards |
+
+Visitors browse the 200 newest products, so product pages in `api.user_traffic` can be joined to `api.product`.
+
+User details, cities, brands and colors come from [Faker](https://github.com/joke2k/faker). Email addresses use reserved example domains.
+
+### Example queries
+
+The most viewed pages in the last hour:
 
 ```sql
 SELECT page_url, count(*) AS views, count(DISTINCT session_id) AS sessions
@@ -189,6 +212,19 @@ GROUP BY page_url
 ORDER BY views DESC
 LIMIT 10;
 ```
+
+The most viewed products:
+
+```sql
+SELECT p.id, p.name, p.price, count(*) AS views
+FROM api.user_traffic t
+JOIN api.product p ON p.id = substring(t.page_url FROM '/product/(\d+)$')::bigint
+GROUP BY p.id
+ORDER BY views DESC
+LIMIT 10;
+```
+
+### Controlling the generator
 
 Check, pause or resume it over HTTP. Interactive API docs are at `http://localhost:<DATA_GENERATOR_PORT>/docs`.
 
@@ -200,27 +236,58 @@ curl -X POST http://localhost:8000/start   # Resume
 
 A paused generator starts again when its container restarts. To turn it off completely, run `docker compose stop data_generator`.
 
-To change the rate or row limit, edit `.env` and run `docker compose up -d data_generator`. Rows are trimmed in batches, so the table can briefly go slightly over the limit.
+To change the rates or row limits, edit `.env` and run `docker compose up -d data_generator`. Traffic rows are trimmed in batches, so that table can briefly go slightly over the limit.
+
+### Code structure
+
+Each table has its own file in `services/data_generator/src/tables`. Paths below are relative to `src`:
+
+| File | Purpose |
+| --- | --- |
+| `tables/user_traffic.py` | Data for `api.user_traffic` |
+| `tables/product.py` | Data for `api.product` |
+| `tables/base.py` | What all tables share: inserting rows and applying the row limit |
+| `tables/__init__.py` | List of tables, with their rates and limits from the environment |
+| `generator.py` | Background thread that runs migrations and decides which table gets the next row |
+| `main.py` | HTTP server |
+
+The `src` folder is mounted into the container, so code changes only need a restart:
+
+```sh
+docker compose restart data_generator
+```
+
+Dependencies are managed with [uv](https://docs.astral.sh/uv/) and installed from `uv.lock` when the image is built. To add one, run this and rebuild:
+
+```sh
+docker run --rm -v ./services/data_generator/src:/app -w /app \
+  astral/uv:0.14-python3.14-trixie-slim uv add --no-sync <package>
+```
+
+To add a table:
+
+1. Create its [migration](#database-migrations).
+2. Add a file in `tables` with a subclass of `Table` that sets `name` and returns a row from `new_row()`.
+3. Add it to `create_tables()` in `tables/__init__.py`. To make its rate or limit configurable, also add the variables to `docker-compose.yml` and `.env`.
 
 ### Database migrations
 
-The table is managed with [Alembic](https://alembic.sqlalchemy.org/). Migrations live in `services/data_generator/migrations/versions`, and any that are pending run automatically when the service starts.
+The tables are managed with [Alembic](https://alembic.sqlalchemy.org/). Migrations live in `services/data_generator/src/migrations/versions`, and any that are pending run automatically when the service starts.
 
-To change the table:
+To change a table:
 
 1. Create a migration file:
 
    ```sh
    docker compose run --rm --no-deps --user "$(id -u):$(id -g)" \
-     -v ./services/data_generator:/app data_generator \
-     alembic revision --rev-id 0002 -m "add column"
+     data_generator alembic revision --rev-id 0003 -m "add column"
    ```
 
-2. Fill in `upgrade()` and `downgrade()` in the new file. If you add a column that the generator should fill, also update `INSERT` in `generator.py` and the simulator in `traffic.py`.
-3. Rebuild and restart, which applies it:
+2. Fill in `upgrade()` and `downgrade()` in the new file. If you add a column that the generator should fill, also add it to `new_row()` in that table's file in `tables`.
+3. Restart the service, which applies it:
 
    ```sh
-   docker compose up -d --build data_generator
+   docker compose restart data_generator
    ```
 
 Other useful commands:
@@ -230,7 +297,7 @@ docker compose exec data_generator alembic current   # Migration the database is
 docker compose exec data_generator alembic history   # All migrations
 ```
 
-To undo the latest migration, stop the service first, because it applies pending migrations when it starts. Undoing `0001` deletes the table and its data.
+To undo the latest migration, stop the service first, because it applies pending migrations when it starts. Undoing `0002` deletes `api.product` and its data, and undoing `0001` does the same for `api.user_traffic`.
 
 ```sh
 docker compose stop data_generator
@@ -269,12 +336,14 @@ docker compose up -d
 └── services
     ├── data_generator
     │   ├── Dockerfile
-    │   ├── alembic.ini
-    │   ├── generator.py
-    │   ├── main.py
-    │   ├── migrations
-    │   ├── requirements.txt
-    │   └── traffic.py
+    │   └── src
+    │       ├── alembic.ini
+    │       ├── generator.py
+    │       ├── main.py
+    │       ├── migrations
+    │       ├── pyproject.toml
+    │       ├── tables
+    │       └── uv.lock
     ├── pgweb
     │   └── Dockerfile
     ├── playground_ui

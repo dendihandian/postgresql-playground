@@ -1,16 +1,13 @@
 """HTTP server that reports on and controls the data generator."""
 
-import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from generator import Generator
+from tables import create_tables
 
-generator = Generator(
-    rows_per_second=float(os.environ.get("ROWS_PER_SECOND") or 1),
-    max_rows=int(os.environ.get("MAX_ROWS") or 100_000),
-)
+generator = Generator(create_tables())
 
 
 @asynccontextmanager

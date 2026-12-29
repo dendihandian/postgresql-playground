@@ -64,7 +64,9 @@ services:
       - ppl_network
 
   data_generator:
-    build: ./services/data_generator
+    build:
+      context: ./services/data_generator/src
+      dockerfile: ../Dockerfile
     container_name: ppl_data_generator
     restart: always
     environment:
@@ -75,8 +77,12 @@ services:
       - PGPASSWORD=${POSTGRES_PASSWORD}
       - ROWS_PER_SECOND=${DATA_GENERATOR_ROWS_PER_SECOND}
       - MAX_ROWS=${DATA_GENERATOR_MAX_ROWS}
+      - PRODUCTS_PER_MINUTE=${DATA_GENERATOR_PRODUCTS_PER_MINUTE}
+      - MAX_PRODUCTS=${DATA_GENERATOR_MAX_PRODUCTS}
     ports:
       - "${DATA_GENERATOR_PORT}:8000"
+    volumes:
+      - ./services/data_generator/src:/app
     depends_on:
       - postgres
     networks:
