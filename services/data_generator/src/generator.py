@@ -13,6 +13,8 @@ log = logging.getLogger("uvicorn.error")
 
 RETRY_SECONDS = 5
 ALEMBIC_INI = Path(__file__).with_name("alembic.ini")
+# Lets cli.py see whether the generator is connected
+APPLICATION_NAME = "data_generator"
 
 
 class Generator:
@@ -53,7 +55,9 @@ class Generator:
             try:
                 command.upgrade(Config(ALEMBIC_INI), "head")
                 # Connection settings come from the PG* environment variables.
-                with psycopg.connect(autocommit=True, connect_timeout=5) as connection:
+                with psycopg.connect(
+                    autocommit=True, connect_timeout=5, application_name=APPLICATION_NAME
+                ) as connection:
                     log.info("Migrations are up to date. Generating data.")
                     self._generate(connection)
             except Exception as error:  # Keep the thread alive and report the problem.

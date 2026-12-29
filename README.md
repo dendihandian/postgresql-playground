@@ -276,6 +276,7 @@ Each table has its own file in `services/data_generator/src/tables`. Paths below
 | `tables/__init__.py` | List of tables, with their rates and limits from the environment |
 | `generator.py` | Background thread that runs migrations and decides which table gets the next row |
 | `main.py` | HTTP server |
+| `cli.py` | [Migration commands](#migration-commands) |
 
 The `src` folder is mounted into the container, so code changes only need a restart:
 
@@ -316,19 +317,29 @@ To change a table:
    docker compose restart data_generator
    ```
 
-Other useful commands:
+#### Migration commands
+
+`cli.py` is a small command line tool built with [Typer](https://github.com/fastapi/typer):
+
+| Command | What it does |
+| --- | --- |
+| `status` | Lists all migrations and whether they are applied |
+| `migrate` | Applies all pending migrations |
+| `rollback` | Undoes the latest migration, after asking to confirm. `--steps 2` undoes two, and `--yes` skips the question |
 
 ```sh
-docker compose exec data_generator alembic current   # Migration the database is on
-docker compose exec data_generator alembic history   # All migrations
+docker compose run --rm data_generator python cli.py status
+docker compose run --rm data_generator python cli.py migrate
 ```
 
-To undo the latest migration, stop the service first, because it applies pending migrations when it starts. Undoing `0002` deletes `api.product` and its data, and undoing `0001` does the same for `api.user_traffic`.
+Rolling back can delete data: undoing `0002` deletes `api.product`, and undoing `0001` deletes `api.user_traffic`. Stop the service first, because `rollback` refuses to run while the generator is connected:
 
 ```sh
 docker compose stop data_generator
-docker compose run --rm data_generator alembic downgrade -1
+docker compose run --rm data_generator python cli.py rollback
 ```
+
+The service applies all pending migrations when it starts, including any you rolled back. To keep one undone, change or delete its file before starting the service again.
 
 ## Common commands
 
@@ -364,6 +375,7 @@ docker compose up -d
     │   ├── Dockerfile
     │   └── src
     │       ├── alembic.ini
+    │       ├── cli.py
     │       ├── generator.py
     │       ├── main.py
     │       ├── migrations
