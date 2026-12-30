@@ -40,7 +40,7 @@ On macOS and Windows, these limits apply to the virtual machine Docker runs in, 
 
 These are approximate figures, measured on an Apple silicon Mac with 2 cores and 1 GB of memory for Docker, at the default data rates and with nobody using the services. CPU is a share of one core. Expect more memory and CPU with heavy queries or higher data rates.
 
-The generated data stays small: about 300 bytes per page view and 400 bytes per product, including indexes. At the default limits that is roughly 35 MB, on top of about 40 MB for an empty database.
+The generated data stays small: about 300 bytes per page view or taxi trip and 400 bytes per product, including indexes. At the default limits that is roughly 65 MB, on top of about 40 MB for an empty database.
 
 ## Setup
 
@@ -86,6 +86,8 @@ The generated data stays small: about 300 bytes per page view and 400 bytes per 
 | `DATA_GENERATOR_MAX_ROWS` | Rows to keep in `api.user_traffic`; older rows are deleted. `0` keeps everything | `100000` |
 | `DATA_GENERATOR_PRODUCTS_PER_MINUTE` | Average number of products to add per minute. `0` adds none after the first | `6` |
 | `DATA_GENERATOR_MAX_PRODUCTS` | Rows to keep in `api.product`; older rows are deleted. `0` keeps everything | `10000` |
+| `DATA_GENERATOR_YELLOW_TRIPS_PER_MINUTE` | Average number of taxi trips to add per minute. `0` adds none | `30` |
+| `DATA_GENERATOR_MAX_YELLOW_TRIPS` | Rows to keep in `api.yellow_tripdata`; older rows are deleted. `0` keeps everything | `100000` |
 
 `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DATABASE` apply only when the data directory is first created. To change them through `.env` later, [reset the database](#reset-the-database).
 
@@ -192,10 +194,12 @@ To add a page to the menu, add an entry to `MENU` in `services/playground_ui/src
 
 ## Data generator
 
-A Python server that simulates visitors browsing an online shop. It starts with the other services, creates its tables through [migrations](#database-migrations), and keeps filling them:
+A Python server that simulates visitors browsing an online shop, and New York taxi trips. It starts with the other services, creates its tables through [migrations](#database-migrations), and keeps filling the first three:
 
 - `api.user_traffic`: one row per page view, about one per second by default
 - `api.product`: the shop's products, about one every 10 seconds by default
+- `api.yellow_tripdata`: New York taxi trips, about one every 2 seconds by default
+- `api.taxi_zone_lookup`: names of the 265 New York taxi zones, loaded once by a migration
 
 ### `api.user_traffic`
 
@@ -224,6 +228,44 @@ A Python server that simulates visitors browsing an online shop. It starts with 
 
 Visitors browse the 200 newest products, so product pages in `api.user_traffic` can be joined to `api.product`.
 
+### `api.yellow_tripdata`
+
+Made-up trips in the format of the [NYC TLC yellow taxi records](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page), with every field of the [official data dictionary](https://www.nyc.gov/assets/tlc/downloads/pdf/data_dictionary_trip_records_yellow.pdf) plus an `id`.
+
+| Column | Description |
+| --- | --- |
+| `vendorid` | Company that provided the record: 1, 2, 6 or 7 |
+| `tpep_pickup_datetime`, `tpep_dropoff_datetime` | Start and end of the trip, in New York time |
+| `passenger_count`, `trip_distance` | Passengers, and distance in miles |
+| `pulocationid`, `dolocationid` | Pickup and dropoff zones, from [`api.taxi_zone_lookup`](#apitaxi_zone_lookup). The generator uses 31 of them |
+| `ratecodeid` | Rate, such as 1 for standard and 2 for JFK |
+| `payment_type` | 0 Flex Fare, 1 credit card, 2 cash, 3 no charge, 4 dispute, 5 unknown, 6 voided |
+| `fare_amount`, `extra`, `mta_tax`, `tip_amount`, `tolls_amount`, `improvement_surcharge`, `congestion_surcharge`, `airport_fee`, `cbd_congestion_fee` | Parts of the price, in USD |
+| `total_amount` | Sum of the parts |
+| `store_and_fwd_flag` | `Y` if the vehicle was offline and sent the record later |
+| `request_source` | Origin of trips booked in an app, otherwise null |
+
+Column comments in the database list all the codes. Fares follow the [published taxi rates](https://www.nyc.gov/site/tlc/passengers/taxi-fare.page), but distances, tolls and the mix of trips are estimates, so do not use this data to draw conclusions about real taxis. For trips with payment type 0, `passenger_count`, `ratecodeid`, `store_and_fwd_flag`, `congestion_surcharge` and `airport_fee` are null.
+
+### `api.taxi_zone_lookup`
+
+The official [TLC taxi zone list](https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv), unchanged. It is fixed reference data, so the generator does not add to it and it cannot be paused.
+
+| Column | Description |
+| --- | --- |
+| `locationid` | Zone number, 1 to 265 |
+| `borough` | Borough, or `EWR` for Newark Airport |
+| `zone` | Zone name, such as `JFK Airport` |
+| `service_zone` | `Yellow Zone`, `Boro Zone`, `Airports` or `EWR` |
+
+Zones 264 and 265 stand for unknown places and places outside the city, and contain the text `N/A` in some columns.
+
+Foreign keys link `api.yellow_tripdata` to this table, so PostgREST can return the zone names with each trip:
+
+```sh
+curl 'http://localhost:3000/yellow_tripdata?select=id,total_amount,pickup:taxi_zone_lookup!pulocationid(borough,zone),dropoff:taxi_zone_lookup!dolocationid(borough,zone)&limit=5'
+```
+
 User details, cities, brands and colors come from [Faker](https://github.com/joke2k/faker). Email addresses use reserved example domains.
 
 ### Example queries
@@ -247,6 +289,29 @@ FROM api.user_traffic t
 JOIN api.product p ON p.id = substring(t.page_url FROM '/product/(\d+)$')::bigint
 GROUP BY p.id
 ORDER BY views DESC
+LIMIT 10;
+```
+
+Taxi trips and income per hour:
+
+```sql
+SELECT date_trunc('hour', tpep_pickup_datetime) AS hour,
+       count(*) AS trips,
+       round(avg(trip_distance), 2) AS avg_miles,
+       sum(total_amount) AS income
+FROM api.yellow_tripdata
+GROUP BY hour
+ORDER BY hour DESC;
+```
+
+The busiest pickup zones:
+
+```sql
+SELECT z.borough, z.zone, count(*) AS trips, round(avg(t.total_amount), 2) AS avg_total
+FROM api.yellow_tripdata t
+JOIN api.taxi_zone_lookup z ON z.locationid = t.pulocationid
+GROUP BY z.locationid
+ORDER BY trips DESC
 LIMIT 10;
 ```
 
@@ -281,8 +346,10 @@ Each table has its own file in `services/data_generator/src/tables`. Paths below
 | --- | --- |
 | `tables/user_traffic.py` | Data for `api.user_traffic` |
 | `tables/product.py` | Data for `api.product` |
+| `tables/yellow_tripdata.py` | Data for `api.yellow_tripdata` |
 | `tables/base.py` | What all tables share: inserting rows and applying the row limit |
 | `tables/__init__.py` | List of tables, with their rates and limits from the environment |
+| `migrations/data` | Data loaded by migrations, such as the taxi zones |
 | `generator.py` | Background thread that runs migrations and decides which table gets the next row |
 | `main.py` | HTTP server |
 | `cli.py` | Commands to [pause and resume tables](#controlling-the-generator) and [manage migrations](#migration-commands) |
@@ -318,7 +385,7 @@ To change a table:
 
    ```sh
    docker compose run --rm --no-deps --user "$(id -u):$(id -g)" \
-     data_generator alembic revision --rev-id 0004 -m "add column"
+     data_generator alembic revision --rev-id 0006 -m "add column"
    ```
 
 2. Fill in `upgrade()` and `downgrade()` in the new file. If you add a column that the generator should fill, also add it to `new_row()` in that table's file in `tables`.
@@ -343,7 +410,7 @@ docker compose run --rm data_generator python cli.py status
 docker compose run --rm data_generator python cli.py migrate
 ```
 
-Rolling back can delete data: undoing `0003` deletes the pause settings, undoing `0002` deletes `api.product`, and undoing `0001` deletes `api.user_traffic`. Stop the service first, because `rollback` refuses to run while the generator is connected:
+Rolling back can delete data: undoing `0005` deletes `api.taxi_zone_lookup`, undoing `0004` deletes `api.yellow_tripdata`, undoing `0003` deletes the pause settings, undoing `0002` deletes `api.product`, and undoing `0001` deletes `api.user_traffic`. Stop the service first, because `rollback` refuses to run while the generator is connected:
 
 ```sh
 docker compose stop data_generator

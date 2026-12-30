@@ -4,8 +4,9 @@ import os
 
 from .product import Product
 from .user_traffic import UserTraffic
+from .yellow_tripdata import YellowTripdata
 
-TABLE_NAMES = [Product.name, UserTraffic.name]
+TABLE_NAMES = [Product.name, UserTraffic.name, YellowTripdata.name]
 
 
 def setting(name, default):
@@ -22,5 +23,9 @@ def create_tables():
         max_rows=int(setting("MAX_ROWS", 100_000)),
         product=product,
     )
+    yellow_tripdata = YellowTripdata(
+        rows_per_minute=setting("YELLOW_TRIPS_PER_MINUTE", 30),
+        max_rows=int(setting("MAX_YELLOW_TRIPS", 100_000)),
+    )
     # Tables are prepared in this order, so list a table after the ones it uses.
-    return [product, user_traffic]
+    return [product, user_traffic, yellow_tripdata]
